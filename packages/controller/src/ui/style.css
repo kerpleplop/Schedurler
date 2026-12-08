@@ -12,10 +12,11 @@ body {
   display: flex;
   align-items: center;
   gap: 1.5rem;
-  padding: 0.5rem 1rem;
-  background: #1a1a1a;
+  padding: 0.6rem 1.25rem;
+  background: linear-gradient(90deg, #1a1a1a, #2d3a4a);
   color: #eee;
   font-size: 13px;
+  border-bottom: 1px solid #333;
 }
 #app-name { font-weight: 700; font-size: 15px; margin-right: auto; }
 #status-tab-action { color: #aaa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 35ch; }

@@ -13,10 +13,12 @@ body {
   align-items: center;
   gap: 1rem;
   padding: 0.6rem 1.25rem;
-  background: linear-gradient(90deg, #1a1a1a, #2d3a4a);
+  background: linear-gradient(90deg, #14181f, #2d3a4a);
   color: #f5f5f5;
-  font-size: 13px;
+  font-size: 12px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  position: sticky;
+  top: 0;
 }
 #app-name { font-weight: 700; font-size: 15px; margin-right: auto; }
 #status-tab-action { color: #aaa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 35ch; }

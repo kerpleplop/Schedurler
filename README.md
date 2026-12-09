@@ -51,3 +51,12 @@ The intended finished product is a single controller running on one machine and 
 - `PORT`: controller port, defaults to `4312`
 
 If the storage env vars are unset, the controller uses local development folders under `./data/shared` and `./data/local` and creates the JSON files on first start.
+
+## Command Flow
+```mermaid
+flowchart LR
+  UI[Web UI] -->|HTTP| C[Controller]
+  C -->|/ws| E[Firefox extension]
+  E -->|tabs_state| C
+  C -->|/ws/ui| UI
+```

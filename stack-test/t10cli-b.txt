@@ -1,0 +1,9 @@
+commit B for t10cli
+1 draft
+1 publish
+1 none
+2 draft
+2 publish
+2 none
+3 draft
+3 publish

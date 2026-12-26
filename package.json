@@ -12,7 +12,8 @@
     "dev:controller": "npm run build:shared && tsx packages/controller/src/index.ts",
     "start:controller": "npm run build && node packages/controller/dist/index.js",
     "start:pi": "HOST=0.0.0.0 npm run start:controller",
-    "start:firefox": "node scripts/start-firefox.mjs"
+    "start:firefox": "node scripts/start-firefox.mjs",
+    "test": "node --import tsx --test packages/controller/test/eventSelection.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

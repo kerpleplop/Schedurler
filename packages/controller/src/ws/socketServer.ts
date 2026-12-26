@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   isExtensionToControllerMessage,
+  isRecord,
   type ControllerToExtensionMessage,
   type ExtensionToControllerMessage
 } from "@schedurler/shared";
@@ -12,6 +13,10 @@ export type ControllerSocketServerOptions = {
   onMessage: (message: ExtensionToControllerMessage, deviceId: string) => Promise<void> | void;
   /** Called when the socket currently bound to a device closes. */
   onClose: (deviceId: string) => void;
+  /** Called when a device says hello on a new socket while its old one is still open. */
+  onDeviceReplaced: (deviceId: string) => void;
+  /** Called when an extension too old to send a device id says hello. */
+  onOutdatedExtension: () => void;
 };
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -23,11 +28,11 @@ export class ControllerSocketServer {
   // A device is bound to its socket by the hello message; the newest socket wins.
   private readonly socketsByDevice = new Map<string, WebSocket>();
   private readonly deviceBySocket = new WeakMap<WebSocket, string>();
-  private readonly onMessage: ControllerSocketServerOptions["onMessage"];
+  private readonly options: ControllerSocketServerOptions;
   private readonly heartbeat: ReturnType<typeof setInterval>;
 
   constructor(options: ControllerSocketServerOptions) {
-    this.onMessage = options.onMessage;
+    this.options = options;
     this.wss = new WebSocketServer({ noServer: true });
 
     this.wss.on("connection", (socket) => {
@@ -128,6 +133,9 @@ export class ControllerSocketServer {
 
     if (!isExtensionToControllerMessage(parsed)) {
       console.error("[schedurler] invalid extension message", parsed);
+      if (isRecord(parsed) && parsed.type === "hello" && parsed.deviceId === undefined) {
+        this.options.onOutdatedExtension();
+      }
       return;
     }
 
@@ -142,7 +150,7 @@ export class ControllerSocketServer {
       return;
     }
 
-    await this.onMessage(parsed, deviceId);
+    await this.options.onMessage(parsed, deviceId);
   }
 
   private bindDevice(socket: WebSocket, deviceId: string): void {
@@ -150,6 +158,9 @@ export class ControllerSocketServer {
 
     // Same install reconnecting before the old socket timed out: drop the stale one.
     if (previous && previous !== socket) {
+      if (previous.readyState === WebSocket.OPEN) {
+        this.options.onDeviceReplaced(deviceId);
+      }
       previous.terminate();
     }
 

@@ -5,6 +5,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
+# Run the unit tests (event selection)
+npm test
+
 # Install dependencies
 npm install
 
@@ -25,7 +28,7 @@ npm run start:controller
 npm run start:pi
 ```
 
-Type-check is implicit in all `tsc -b` builds — strict mode is enabled. There is no separate lint or test command.
+Type-check is implicit in all `tsc -b` builds — strict mode is enabled. There is no separate lint command.
 
 The `build` and `build:controller` scripts also copy `packages/controller/src/ui/` verbatim into `packages/controller/dist/ui/` — the web UI is plain HTML/CSS/JS and is not transpiled or bundled.
 
@@ -63,7 +66,7 @@ The controller runs **two separate WebSocket servers** on the same HTTP port, di
 
 ### Devices
 
-Each Firefox extension install is a **device**. The extension generates a stable `deviceId` (kept in `browser.storage.local`) and sends it in `hello`; `ControllerSocketServer` binds that id to the socket, so every command is addressed to one device (`sendCommand(command, deviceId)`) and every later message is attributed to it. Messages from a socket that has not said hello are ignored. If the same device reconnects before its old socket times out, the newest socket wins.
+Each Firefox extension install is a **device**. The extension generates a stable `deviceId` (kept in `browser.storage.local`) and sends it in `hello`; `ControllerSocketServer` binds that id to the socket, so every command is addressed to one device (`sendCommand(command, deviceId)`) and every later message is attributed to it. Messages from a socket that has not said hello are ignored. If the same device reconnects before its old socket times out, the newest socket wins and a warning is logged. An extension too old to send a `deviceId` is ignored, also with a warning.
 
 The controller keeps a registry of known devices in `devices.json` (`DevicesStore`); the display name comes from the extension the first time and can be renamed in the UI. Online status is live (from the socket), not stored. Tab ids are only unique within one browser, so the in-memory `TabRegistry` and the schedule tab (`ControllerState.scheduleTabIds`) are keyed by device id.
 
@@ -99,7 +102,7 @@ All routes are in `packages/controller/src/server.ts`. There is no router librar
 
 ### Schedule runner
 
-`ScheduleRunner` (`packages/controller/src/scheduler.ts`) ticks every second and deduplicates by wall-clock minute (`lastFiredMinute`). On activation it calls `activateNow()`, which finds the most-recently-due enabled event and fires it immediately so the correct bookmark opens right away. Each event is sent to its target devices: the event's `targetDeviceIds` if set, otherwise the schedule's, otherwise every connected device. A targeted device that is offline is skipped (and logged), never replaced by another device. When a device already has a schedule tab (`scheduleTabIds[deviceId]`), the runner reuses it by passing `tabId` in that device's `open_url` command instead of opening a new tab. A one-time event is retired once it reached at least one device.
+`ScheduleRunner` (`packages/controller/src/scheduler.ts`) ticks every second and deduplicates by wall-clock minute (`lastFiredMinute`). On activation it calls `activateNow()`, which starts what each device should be playing now: its latest event today, or yesterday's last one. An event reaches its `targetDeviceIds` if set, otherwise the schedule's, otherwise every connected device. Each device plays one event at a time; when two start in the same minute, the one that names the device wins. This selection is in `eventSelection.ts`. A targeted device that is offline is skipped (and logged), never replaced by another device. When a device already has a schedule tab (`scheduleTabIds[deviceId]`), the runner reuses it by passing `tabId` in that device's `open_url` command instead of opening a new tab. `OpenCommands` remembers what each `open_url` was for by `commandId`, so a `tab_opened` answer is matched to its own command. The extension reports its schedule tab in `hello`, so the tab is still tracked after a reconnect. A one-time event is retired once it reached at least one device.
 
 ### Extension keepalive tab
 

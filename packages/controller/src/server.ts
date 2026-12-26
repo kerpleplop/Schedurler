@@ -35,6 +35,7 @@ import { serveStatic } from "./api/serveStatic";
 import type { BookmarksStore } from "./storage/bookmarksStore";
 import type { ControllerStateStore } from "./storage/controllerStateStore";
 import type { SchedulesStore } from "./storage/schedulesStore";
+import type { OpenCommands } from "./openCommands";
 import type { ScheduleRunner } from "./scheduler";
 import type { DevicesStore } from "./storage/devicesStore";
 import type { TabRegistry } from "./tabRegistry";
@@ -60,8 +61,11 @@ export type ControllerServerOptions = {
   controllerStateStore: ControllerStateStore;
   scheduleRunnerRef: { current: ScheduleRunner | null };
   tabRegistry: TabRegistry;
+  openCommands: OpenCommands;
   onExtensionMessage: (message: ExtensionToControllerMessage, deviceId: string) => Promise<void>;
   onExtensionClose: (deviceId: string) => void;
+  onDeviceReplaced: (deviceId: string) => void;
+  onOutdatedExtension: () => void;
   getLogs: () => readonly LogEntry[];
 };
 
@@ -86,7 +90,9 @@ export async function startControllerServer(
 
   socketServer = new ControllerSocketServer({
     onMessage: options.onExtensionMessage,
-    onClose: options.onExtensionClose
+    onClose: options.onExtensionClose,
+    onDeviceReplaced: options.onDeviceReplaced,
+    onOutdatedExtension: options.onOutdatedExtension
   });
 
   browserSocketServer = new BrowserSocketServer();
@@ -206,7 +212,8 @@ async function handleRequest(
         await handleDeleteBookmark(response, params.id, {
           bookmarksStore: options.bookmarksStore,
           schedulesStore: options.schedulesStore,
-          browserSocketServer
+          browserSocketServer,
+          scheduleRunner: options.scheduleRunnerRef.current
         });
         return;
       }
@@ -395,6 +402,13 @@ async function handleRequest(
       };
 
       if (socketServer.sendCommand(command, deviceId)) {
+        options.openCommands.add(command.commandId, {
+          deviceId,
+          source,
+          scheduleId: null,
+          bookmarkId,
+          sentAt
+        });
         deliveredTo.push(deviceId);
       }
     }
@@ -409,12 +423,7 @@ async function handleRequest(
       return;
     }
 
-    if (bookmarkId) {
-      await options.bookmarksStore.recordOpen(bookmarkId, sentAt);
-      const bookmarks = await options.bookmarksStore.list();
-      browserSocketServer.broadcast({ type: "bookmarks_updated", bookmarks });
-    }
-
+    // Set before any await, so a device that answers at once isn't overwritten with "pending".
     options.stateRef.current = {
       ...options.stateRef.current,
       currentBookmarkId: bookmarkId,
@@ -426,6 +435,12 @@ async function handleRequest(
         status: "pending"
       }
     };
+
+    if (bookmarkId) {
+      await options.bookmarksStore.recordOpen(bookmarkId, sentAt);
+      const bookmarks = await options.bookmarksStore.list();
+      browserSocketServer.broadcast({ type: "bookmarks_updated", bookmarks });
+    }
 
     await options.controllerStateStore.save(options.stateRef.current);
 

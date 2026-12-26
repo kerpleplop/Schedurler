@@ -121,6 +121,10 @@ export async function handleUpdateSchedule(
     return;
   }
 
+  if (patch.targetDeviceIds !== undefined) {
+    await deps.scheduleRunner?.closeUntargetedTabs();
+  }
+
   await broadcastSchedules(deps);
   sendJson(response, 200, { schedule });
 }
@@ -139,6 +143,7 @@ export async function handleDeleteSchedule(
 
   if (deps.stateRef.current.activeScheduleId === id) {
     deps.stateRef.current = { ...deps.stateRef.current, activeScheduleId: null };
+    await deps.scheduleRunner?.deactivateNow();
     await deps.controllerStateStore.save(deps.stateRef.current);
     deps.browserSocketServer.broadcast({
       type: "state_update",
@@ -183,8 +188,7 @@ export async function handleActivateSchedule(
   deps.stateRef.current = {
     ...deps.stateRef.current,
     activeScheduleId: id,
-    scheduleEnabled: true,
-    scheduleTabIds: {}
+    scheduleEnabled: true
   };
   await deps.controllerStateStore.save(deps.stateRef.current);
   deps.browserSocketServer.broadcast({
@@ -193,7 +197,7 @@ export async function handleActivateSchedule(
     extensionConnections: deps.getExtensionConnectionCount()
   });
 
-  // Immediately open the most-recently-due bookmark in a new tab
+  // Start what each device should be playing now
   const active = schedules.find((s) => s.id === id);
   if (active) {
     await deps.scheduleRunner?.activateNow(active);
@@ -215,15 +219,13 @@ export async function handleDeactivateSchedule(
     return;
   }
 
-  // Close the dedicated schedule tab before clearing state
-  deps.scheduleRunner?.deactivateNow();
-
+  // Cleared first, so a schedule tab that is still opening is closed when the device reports it
   deps.stateRef.current = {
     ...deps.stateRef.current,
     activeScheduleId: null,
-    scheduleEnabled: false,
-    scheduleTabIds: {}
+    scheduleEnabled: false
   };
+  await deps.scheduleRunner?.deactivateNow();
   await deps.controllerStateStore.save(deps.stateRef.current);
   deps.browserSocketServer.broadcast({
     type: "state_update",
@@ -365,6 +367,10 @@ export async function handleUpdateEvent(
     return;
   }
 
+  if (patch.targetDeviceIds !== undefined) {
+    await deps.scheduleRunner?.closeUntargetedTabs();
+  }
+
   await broadcastSchedules(deps);
   sendJson(response, 200, { schedule });
 }
@@ -382,6 +388,7 @@ export async function handleRemoveEvent(
     return;
   }
 
+  await deps.scheduleRunner?.closeUntargetedTabs();
   await broadcastSchedules(deps);
   sendJson(response, 200, { schedule });
 }

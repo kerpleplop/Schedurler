@@ -37,6 +37,8 @@ The intended finished product is a single controller running on one machine and 
    - Select `This Firefox`
    - Choose `Load Temporary Add-on...`
    - Pick `packages/extension/manifest.json`
+
+   Firefox forgets a temporary add-on's data when it closes, so the browser would come back as a new device and schedules that target the old one would skip it. To keep the device ID, set `extensions.webextensions.keepStorageOnUninstall` and `extensions.webextensions.keepUuidOnUninstall` to `true` in `about:config`.
 4. Trigger an end-to-end command once the extension is connected:
    ```bash
    curl -X POST http://127.0.0.1:4312/api/commands/open-url \

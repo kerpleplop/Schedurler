@@ -143,6 +143,7 @@ export async function handleDeleteSchedule(
 
   if (deps.stateRef.current.activeScheduleId === id) {
     deps.stateRef.current = { ...deps.stateRef.current, activeScheduleId: null };
+    await deps.scheduleRunner?.deactivateNow();
     await deps.controllerStateStore.save(deps.stateRef.current);
     deps.browserSocketServer.broadcast({
       type: "state_update",
@@ -387,6 +388,7 @@ export async function handleRemoveEvent(
     return;
   }
 
+  await deps.scheduleRunner?.closeUntargetedTabs();
   await broadcastSchedules(deps);
   sendJson(response, 200, { schedule });
 }

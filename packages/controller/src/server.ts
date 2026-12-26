@@ -212,7 +212,8 @@ async function handleRequest(
         await handleDeleteBookmark(response, params.id, {
           bookmarksStore: options.bookmarksStore,
           schedulesStore: options.schedulesStore,
-          browserSocketServer
+          browserSocketServer,
+          scheduleRunner: options.scheduleRunnerRef.current
         });
         return;
       }

@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BookmarksStore } from "../storage/bookmarksStore";
 import type { SchedulesStore } from "../storage/schedulesStore";
+import type { ScheduleRunner } from "../scheduler";
 import type { BrowserSocketServer } from "../ws/browserSocketServer";
 
 type Deps = {
   bookmarksStore: BookmarksStore;
   schedulesStore: SchedulesStore;
   browserSocketServer: BrowserSocketServer;
+  scheduleRunner?: ScheduleRunner | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -147,6 +149,8 @@ export async function handleDeleteBookmark(
     sendJson(response, 404, { error: "Not found" });
     return;
   }
+
+  await deps.scheduleRunner?.closeUntargetedTabs();
 
   const [bookmarks, schedules] = await Promise.all([
     deps.bookmarksStore.list(),

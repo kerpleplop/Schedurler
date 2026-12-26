@@ -85,3 +85,12 @@ The script opens a Firefox window with its own profile and loads the extension. 
 - `PORT`: controller port, defaults to `4312`
 
 If the storage env vars are unset, the controller uses local development folders under `./data/shared` and `./data/local` and creates the JSON files on first start.
+
+## Command Flow
+```mermaid
+flowchart LR
+  UI[Web UI] -->|HTTP| C[Controller]
+  C -->|/ws| E[Firefox extension]
+  E -->|tabs_state| C
+  C -->|/ws/ui| UI
+```

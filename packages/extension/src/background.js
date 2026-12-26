@@ -7,6 +7,9 @@ let isConnecting = false;
 let reconnectTimer = null;
 let lastControlledTabId = null;
 
+// The tab last opened for a schedule. Reported on connect so the controller can keep using it.
+let scheduleTabId = null;
+
 // Keepalive tab — prevents Firefox from closing when all user-visible tabs are closed.
 // Never reported to the controller; never shown in the Open Tabs UI.
 let reservedTabId = null;
@@ -55,7 +58,8 @@ async function getDeviceIdentity() {
   }
 
   const { os } = await browser.runtime.getPlatformInfo();
-  return { deviceId, deviceName: `Firefox (${os})` };
+  // Part of the id tells apart machines with the same OS.
+  return { deviceId, deviceName: `Firefox (${os}, ${deviceId.slice(0, 4)})` };
 }
 
 async function handleOpen() {
@@ -66,6 +70,7 @@ async function handleOpen() {
     extensionId: "schedurler-firefox-agent",
     deviceId,
     deviceName,
+    ...(scheduleTabId !== null ? { scheduleTabId } : {}),
     browser: "firefox",
     connectedAt: new Date().toISOString(),
     version: browser.runtime.getManifest().version
@@ -146,6 +151,9 @@ async function handleOpenUrl(command) {
     }
 
     lastControlledTabId = tab.id;
+    if (command.source === "schedule") {
+      scheduleTabId = tab.id;
+    }
 
     sendMessage({
       type: "tab_opened",
@@ -331,6 +339,10 @@ function scheduleReconnect() {
 }
 
 browser.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === scheduleTabId) {
+    scheduleTabId = null;
+  }
+
   if (tabId === reservedTabId) {
     reservedTabId = null;
 

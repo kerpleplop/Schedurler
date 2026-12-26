@@ -53,9 +53,9 @@ export async function writeJsonFile<T>(
   filePath: string,
   value: T
 ): Promise<void> {
-  await ensureParentDirectory(filePath);
-  await serialized(filePath, () =>
-    writeFile(filePath, JSON.stringify(value, null, 2) + "\n", "utf8")
-  );
+  await serialized(filePath, async () => {
+    await ensureParentDirectory(filePath);
+    await writeFile(filePath, JSON.stringify(value, null, 2) + "\n", "utf8");
+  });
 }
 

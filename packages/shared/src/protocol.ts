@@ -59,6 +59,8 @@ export type ExtensionHello = {
   deviceId: string;
   /** Suggested display name, used only when the controller first sees this device. */
   deviceName?: string;
+  /** The tab last opened for a schedule, if it is still open, so a reconnect can keep using it. */
+  scheduleTabId?: number;
   browser: "firefox";
   connectedAt: string;
   version?: string;

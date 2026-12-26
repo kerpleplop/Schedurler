@@ -6,6 +6,7 @@ import type {
 import { broadcastDevices } from "./api/devices";
 import { loadControllerConfig, persistResolvedSettings } from "./config";
 import { LogBuffer } from "./logBuffer";
+import { OpenCommands, type OpenCommand } from "./openCommands";
 import { ScheduleRunner } from "./scheduler";
 import { startControllerServer } from "./server";
 import { BookmarksStore } from "./storage/bookmarksStore";
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
   // Volatile in-memory tab registry — repopulated by each extension on connect.
   // Not persisted; stale scheduleTabIds from disk are cleared as each device says hello.
   const tabRegistry = new TabRegistry();
+  const openCommands = new OpenCommands();
 
   const logBuffer = new LogBuffer();
 
@@ -62,11 +64,14 @@ async function main(): Promise<void> {
     controllerStateStore,
     scheduleRunnerRef,
     tabRegistry,
+    openCommands,
     getLogs: () => logBuffer.getAll(),
     onExtensionMessage: async (message, deviceId) => {
       await handleExtensionMessage(message, deviceId, {
         stateRef,
         tabRegistry,
+        openCommands,
+        scheduleRunnerRef,
         controllerStateStore,
         socketServer,
         browserSocketServer,
@@ -80,6 +85,8 @@ async function main(): Promise<void> {
       handleDeviceClosed(deviceId, {
         stateRef,
         tabRegistry,
+        openCommands,
+        scheduleRunnerRef,
         controllerStateStore,
         socketServer,
         browserSocketServer,
@@ -88,6 +95,23 @@ async function main(): Promise<void> {
       }).catch((error) => {
         console.error("[schedurler] failed to handle device disconnect", error);
       });
+    },
+    onDeviceReplaced: (deviceId) => {
+      devicesStore.list()
+        .then((devices) => {
+          const name = devices.find((d) => d.id === deviceId)?.name ?? deviceId;
+          log(
+            "warn",
+            `${name} connected again while its old connection was open. ` +
+              "If this repeats, two machines may share a device id."
+          );
+        })
+        .catch((error) => {
+          console.error("[schedurler] failed to report a replaced device", error);
+        });
+    },
+    onOutdatedExtension: () => {
+      log("warn", "An extension connected without a device id and was ignored. Update it to use it.");
     }
   });
 
@@ -102,6 +126,7 @@ async function main(): Promise<void> {
     bookmarksStore,
     devicesStore,
     socketServer,
+    openCommands,
     controllerStateStore,
     browserSocketServer,
     onLog: log
@@ -133,6 +158,8 @@ function createDefaultState(): ControllerState {
 type MessageContext = {
   stateRef: { current: ControllerState };
   tabRegistry: TabRegistry;
+  openCommands: OpenCommands;
+  scheduleRunnerRef: { current: ScheduleRunner | null };
   controllerStateStore: ControllerStateStore;
   socketServer: ControllerSocketServer;
   browserSocketServer: BrowserSocketServer;
@@ -156,22 +183,22 @@ async function handleDeviceClosed(
   deviceId: string,
   ctx: Omit<MessageContext, "bookmarksStore" | "schedulesStore">
 ): Promise<void> {
-  const { stateRef, tabRegistry, controllerStateStore, socketServer, browserSocketServer, devicesStore, log } = ctx;
+  const { stateRef, tabRegistry, openCommands, controllerStateStore, socketServer, browserSocketServer, devicesStore, log } = ctx;
+
+  // Cleared before any await, so a device that reconnects at once keeps its new state.
+  tabRegistry.clearDevice(deviceId);
+  openCommands.clearDevice(deviceId);
+  stateRef.current = {
+    ...stateRef.current,
+    scheduleTabIds: withoutScheduleTab(stateRef.current.scheduleTabIds, deviceId)
+  };
 
   const devices = await devicesStore.list();
   const name = devices.find((d) => d.id === deviceId)?.name ?? deviceId;
   log("info", `Extension disconnected: ${name}`);
 
   await devicesStore.touch(deviceId, new Date().toISOString());
-  tabRegistry.clearDevice(deviceId);
-
-  if (deviceId in stateRef.current.scheduleTabIds) {
-    stateRef.current = {
-      ...stateRef.current,
-      scheduleTabIds: withoutScheduleTab(stateRef.current.scheduleTabIds, deviceId)
-    };
-    await controllerStateStore.save(stateRef.current);
-  }
+  await controllerStateStore.save(stateRef.current);
 
   browserSocketServer.broadcast({ type: "tabs_updated", tabs: tabRegistry.all() });
   browserSocketServer.broadcast({
@@ -187,23 +214,45 @@ async function handleExtensionMessage(
   deviceId: string,
   ctx: MessageContext
 ): Promise<void> {
-  const { stateRef, tabRegistry, controllerStateStore, socketServer, browserSocketServer, devicesStore, log } = ctx;
+  const {
+    stateRef,
+    tabRegistry,
+    openCommands,
+    scheduleRunnerRef,
+    controllerStateStore,
+    socketServer,
+    browserSocketServer,
+    devicesStore,
+    log
+  } = ctx;
 
   switch (message.type) {
     case "hello": {
+      // Set before any await, so an event that fires now reuses the device's schedule tab.
+      const { scheduleTabId } = message;
+      const isScheduleActive = stateRef.current.activeScheduleId !== null;
+      const otherTabs = withoutScheduleTab(stateRef.current.scheduleTabIds, deviceId);
+
+      openCommands.clearDevice(deviceId);
+      stateRef.current = {
+        ...stateRef.current,
+        scheduleTabIds:
+          scheduleTabId !== undefined && isScheduleActive
+            ? { ...otherTabs, [deviceId]: scheduleTabId }
+            : otherTabs
+      };
+
+      if (scheduleTabId !== undefined && !isScheduleActive) {
+        scheduleRunnerRef.current?.closeTab(deviceId, scheduleTabId);
+      }
+
       const device = await devicesStore.registerSeen(message, new Date().toISOString());
       log(
         "info",
         `Extension connected: ${device.name} (${message.browser} v${message.version ?? "unknown"})`
       );
-      // Clear this device's stale schedule tab — the tab may no longer exist after a restart
-      if (deviceId in stateRef.current.scheduleTabIds) {
-        stateRef.current = {
-          ...stateRef.current,
-          scheduleTabIds: withoutScheduleTab(stateRef.current.scheduleTabIds, deviceId)
-        };
-        await controllerStateStore.save(stateRef.current);
-      }
+      await controllerStateStore.save(stateRef.current);
+      await scheduleRunnerRef.current?.closeUntargetedTabs();
       browserSocketServer.broadcast({
         type: "state_update",
         state: stateRef.current,
@@ -214,20 +263,20 @@ async function handleExtensionMessage(
     }
 
     case "tab_opened": {
-      const isScheduleSource = stateRef.current.activeTabAction.source === "schedule";
+      const command = openCommands.take(message.commandId);
+
+      if (command?.scheduleId) {
+        recordScheduleTab(deviceId, message.tabId, command.scheduleId, ctx);
+      }
 
       stateRef.current = {
         ...stateRef.current,
         currentBookmarkId: message.bookmarkId ?? stateRef.current.currentBookmarkId,
-        // If from a schedule, record this as the device's dedicated schedule tab
-        scheduleTabIds: isScheduleSource
-          ? { ...stateRef.current.scheduleTabIds, [deviceId]: message.tabId }
-          : stateRef.current.scheduleTabIds,
         activeTabAction: {
           bookmarkId: message.bookmarkId ?? null,
           url: message.url,
-          startedAt: stateRef.current.activeTabAction.startedAt ?? message.observedAt,
-          source: stateRef.current.activeTabAction.source,
+          startedAt: command?.sentAt ?? message.observedAt,
+          source: command?.source ?? "system",
           status: "completed"
         }
       };
@@ -237,7 +286,7 @@ async function handleExtensionMessage(
       if (existing) {
         existing.url = message.url;
       } else {
-        const label = await resolveTabLabel(deviceId, message.tabId, stateRef, ctx);
+        const label = await resolveTabLabel(command, ctx);
         tabRegistry.set({
           deviceId,
           tabId: message.tabId,
@@ -320,13 +369,14 @@ async function handleExtensionMessage(
     }
 
     case "command_failed": {
+      const command = openCommands.take(message.commandId);
       stateRef.current = {
         ...stateRef.current,
         activeTabAction: {
           bookmarkId: message.bookmarkId ?? stateRef.current.activeTabAction.bookmarkId,
           url: stateRef.current.activeTabAction.url,
-          startedAt: stateRef.current.activeTabAction.startedAt,
-          source: stateRef.current.activeTabAction.source,
+          startedAt: command?.sentAt ?? stateRef.current.activeTabAction.startedAt,
+          source: command?.source ?? stateRef.current.activeTabAction.source,
           status: "failed",
           errorMessage: message.errorMessage
         }
@@ -358,22 +408,46 @@ async function handleExtensionMessage(
   });
 }
 
-/** Build a label for a tab based on whether it's the schedule tab or a bookmark tab. */
-async function resolveTabLabel(
+/** Track a tab opened by a schedule event. Each device keeps one schedule tab, so any other one is closed. */
+function recordScheduleTab(
   deviceId: string,
   tabId: number,
-  stateRef: { current: ControllerState },
+  scheduleId: string,
+  ctx: MessageContext
+): void {
+  const { stateRef, scheduleRunnerRef } = ctx;
+  const currentTabId = stateRef.current.scheduleTabIds[deviceId];
+
+  if (tabId === currentTabId) return;
+
+  // The schedule was stopped or switched before the device answered.
+  if (scheduleId !== stateRef.current.activeScheduleId) {
+    scheduleRunnerRef.current?.closeTab(deviceId, tabId);
+    return;
+  }
+
+  if (currentTabId !== undefined) {
+    scheduleRunnerRef.current?.closeTab(deviceId, currentTabId);
+  }
+
+  stateRef.current = {
+    ...stateRef.current,
+    scheduleTabIds: { ...stateRef.current.scheduleTabIds, [deviceId]: tabId }
+  };
+}
+
+/** Build a tab label from the command that opened it. */
+async function resolveTabLabel(
+  command: OpenCommand | undefined,
   ctx: MessageContext
 ): Promise<string | undefined> {
-  if (stateRef.current.scheduleTabIds[deviceId] === tabId && stateRef.current.activeScheduleId) {
+  if (command?.scheduleId) {
     const schedules = await ctx.schedulesStore.list();
-    const schedule = schedules.find((s) => s.id === stateRef.current.activeScheduleId);
+    const schedule = schedules.find((s) => s.id === command.scheduleId);
     if (schedule) return `Scheduled: ${schedule.name}`;
-  }
-  if (stateRef.current.activeTabAction.source !== "schedule" &&
-      stateRef.current.activeTabAction.bookmarkId) {
+  } else if (command?.bookmarkId) {
     const bookmarks = await ctx.bookmarksStore.list();
-    const bookmark = bookmarks.find((b) => b.id === stateRef.current.activeTabAction.bookmarkId);
+    const bookmark = bookmarks.find((b) => b.id === command.bookmarkId);
     if (bookmark) return `Bookmark: ${bookmark.name}`;
   }
   return undefined;

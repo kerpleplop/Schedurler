@@ -44,6 +44,38 @@ The intended finished product is a single controller running on one machine and 
      -d '{"url":"https://example.com","source":"manual"}'
    ```
 
+## Set Up Devices
+One machine runs the controller. Every machine that plays something, including that one, runs a Firefox window with the extension loaded.
+
+### Controller
+Set `HOST` to the machine's address on your home network, such as `10.0.0.5`. Schedurler has no login, so anyone who can reach that address can control your devices. Reserve the address in your router so it doesn't change.
+
+```bash
+HOST=10.0.0.5 npm run start:controller
+```
+
+On Windows, use PowerShell:
+
+```powershell
+$env:HOST = "10.0.0.5"; npm run start:controller
+```
+
+Open `http://10.0.0.5:4312` on a phone or computer on the same network to use the web app.
+
+### Firefox window
+Each device needs Node 20 or later, Firefox, a copy of this repo, and `npm install`. Then run:
+
+```bash
+npm run start:firefox -- 10.0.0.5:4312
+```
+
+The script opens a Firefox window with its own profile and loads the extension. Keep the window open, because closing it disconnects the device. Run the command again to reopen it.
+
+- Leave out the address when the controller uses the default `127.0.0.1:4312`.
+- Set `FIREFOX_PATH` if the script can't find Firefox.
+- The window allows sites to play sound without a click. To change its settings, edit `data/firefox-profile/user.js`. For example, `user_pref("media.volume_scale", "0.3");` lowers the volume to 30%.
+- To start the window over SSH on a Raspberry Pi, the desktop must be logged in. Add `WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/$(id -u)` before the command.
+
 ## Environment Variables
 - `SHARED_DATA_DIR`: shared path for `bookmarks.json`, `schedules.json`, and `devices.json`
 - `LOCAL_DATA_DIR`: local path for `controllerState.json` and `settings.json`

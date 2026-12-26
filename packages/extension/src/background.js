@@ -7,6 +7,9 @@ let isConnecting = false;
 let reconnectTimer = null;
 let lastControlledTabId = null;
 
+// The tab last opened for a schedule. Reported on connect so the controller can keep using it.
+let scheduleTabId = null;
+
 // Keepalive tab — prevents Firefox from closing when all user-visible tabs are closed.
 // Never reported to the controller; never shown in the Open Tabs UI.
 let reservedTabId = null;
@@ -43,10 +46,31 @@ async function getControllerWsUrl() {
   return DEFAULT_CONTROLLER_WS_URL;
 }
 
-function handleOpen() {
+// Stable per-install id so the controller can tell devices apart across reconnects.
+// The display name is only a suggestion; the controller lets users rename devices.
+async function getDeviceIdentity() {
+  const stored = await browser.storage.local.get("deviceId");
+  let deviceId = stored.deviceId;
+
+  if (typeof deviceId !== "string" || deviceId.length === 0) {
+    deviceId = crypto.randomUUID();
+    await browser.storage.local.set({ deviceId });
+  }
+
+  const { os } = await browser.runtime.getPlatformInfo();
+  // Part of the id tells apart machines with the same OS.
+  return { deviceId, deviceName: `Firefox (${os}, ${deviceId.slice(0, 4)})` };
+}
+
+async function handleOpen() {
+  const { deviceId, deviceName } = await getDeviceIdentity();
+
   sendMessage({
     type: "hello",
     extensionId: "schedurler-firefox-agent",
+    deviceId,
+    deviceName,
+    ...(scheduleTabId !== null ? { scheduleTabId } : {}),
     browser: "firefox",
     connectedAt: new Date().toISOString(),
     version: browser.runtime.getManifest().version
@@ -127,6 +151,9 @@ async function handleOpenUrl(command) {
     }
 
     lastControlledTabId = tab.id;
+    if (command.source === "schedule") {
+      scheduleTabId = tab.id;
+    }
 
     sendMessage({
       type: "tab_opened",
@@ -312,6 +339,10 @@ function scheduleReconnect() {
 }
 
 browser.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === scheduleTabId) {
+    scheduleTabId = null;
+  }
+
   if (tabId === reservedTabId) {
     reservedTabId = null;
 

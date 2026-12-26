@@ -6,10 +6,18 @@ import type {
   ControllerState,
   OpenUrlCommand,
   Schedule,
-  ScheduleEvent,
-  ScheduleEventRecurrence
+  ScheduleEvent
 } from "@schedurler/shared";
+import {
+  assignCurrentEvents,
+  assignStartingEvents,
+  eventsStartingAt,
+  formatClockTime,
+  reachesDevice
+} from "./eventSelection";
+import type { OpenCommands } from "./openCommands";
 import type { BookmarksStore } from "./storage/bookmarksStore";
+import type { DevicesStore } from "./storage/devicesStore";
 import type { ControllerStateStore } from "./storage/controllerStateStore";
 import type { SchedulesStore } from "./storage/schedulesStore";
 import type { ControllerSocketServer } from "./ws/socketServer";
@@ -22,57 +30,13 @@ export type ScheduleRunnerOptions = {
   stateRef: { current: ControllerState };
   schedulesStore: SchedulesStore;
   bookmarksStore: BookmarksStore;
+  devicesStore: DevicesStore;
   socketServer: ControllerSocketServer;
+  openCommands: OpenCommands;
   controllerStateStore: ControllerStateStore;
   browserSocketServer: BrowserSocketServer;
   onLog: (level: LogLevel, message: string) => void;
 };
-
-/** Convert a HH:MM string to total minutes since midnight. */
-function timeToMinutes(time: string): number {
-  const [h, m] = time.split(":").map(Number);
-  return h * 60 + m;
-}
-
-/** Format a Date as a local YYYY-MM-DD string. */
-function formatDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-const DEFAULT_RECURRENCE: ScheduleEventRecurrence = { type: "daily" };
-
-/** Whether an event's recurrence rule includes the given day. Events without a recurrence fire daily. */
-function matchesRecurrence(recurrence: ScheduleEventRecurrence | undefined, now: Date): boolean {
-  const rule = recurrence ?? DEFAULT_RECURRENCE;
-  switch (rule.type) {
-    case "daily":
-      return true;
-    case "weekdays": {
-      const day = now.getDay();
-      return day >= 1 && day <= 5;
-    }
-    case "weekly":
-      return rule.daysOfWeek.includes(now.getDay());
-    case "once":
-      return rule.date === formatDate(now);
-  }
-}
-
-/** Find the most-recently-due event, wrapping to yesterday's last if none have fired today. */
-function findLastEvent(events: ScheduleEvent[], currentMinutes: number, now: Date): ScheduleEvent | null {
-  const enabled = events.filter((e) => e.enabled && matchesRecurrence(e.recurrence, now));
-  if (enabled.length === 0) return null;
-
-  const past = enabled.filter((e) => timeToMinutes(e.time) <= currentMinutes);
-
-  const pool = past.length > 0 ? past : enabled;
-  return pool.reduce((latest, e) =>
-    timeToMinutes(e.time) > timeToMinutes(latest.time) ? e : latest
-  );
-}
 
 export class ScheduleRunner {
   private readonly options: ScheduleRunnerOptions;
@@ -88,89 +52,138 @@ export class ScheduleRunner {
     }, TICK_INTERVAL_MS);
   }
 
-  private currentMinute(): string {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-  }
-
   /** Check the current minute and fire any matching schedule events. */
   private async tick(): Promise<void> {
-    const minute = this.currentMinute();
+    const now = new Date();
+    const minute = formatClockTime(now);
     if (minute === this.lastFiredMinute) return;
     this.lastFiredMinute = minute;
 
-    const { stateRef, schedulesStore, bookmarksStore } = this.options;
+    const { stateRef, bookmarksStore, socketServer } = this.options;
 
-    if (!stateRef.current.scheduleEnabled || !stateRef.current.activeScheduleId) return;
+    if (!stateRef.current.scheduleEnabled) return;
 
-    const schedules = await schedulesStore.list();
-    const active = schedules.find((s) => s.id === stateRef.current.activeScheduleId);
+    const active = await this.getActiveSchedule();
     if (!active) return;
 
-    const now = new Date();
-    const matchingEvents = active.events.filter(
-      (e) => e.enabled && e.time === minute && matchesRecurrence(e.recurrence, now)
-    );
-    if (matchingEvents.length === 0) return;
+    const events = eventsStartingAt(active, now);
+    if (events.length === 0) return;
 
     const bookmarks = await bookmarksStore.list();
+    const assignments = assignStartingEvents(active, events, socketServer.getConnectedDeviceIds());
 
-    for (const event of matchingEvents) {
-      await this.fireEvent(active, event, bookmarks);
+    for (const event of events) {
+      await this.fireEvent(active, event, assignments.get(event) ?? [], bookmarks);
     }
   }
 
   /**
-   * Immediately fire the most-recently-due event for the given schedule.
-   * Called when a schedule is activated so it opens the right bookmark right away.
+   * Start what each device should be playing now, and close the schedule tab on devices with nothing due.
+   * Called when a schedule is activated.
    */
   async activateNow(schedule: Schedule): Promise<void> {
-    const { bookmarksStore } = this.options;
+    const { bookmarksStore, socketServer, onLog } = this.options;
 
     const now = new Date();
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-    const event = findLastEvent(schedule.events, currentMinutes, now);
-    if (!event) return;
+    this.lastFiredMinute = formatClockTime(now);
 
     const bookmarks = await bookmarksStore.list();
-    await this.fireEvent(schedule, event, bookmarks);
-    this.lastFiredMinute = this.currentMinute();
-  }
+    const connectedIds = socketServer.getConnectedDeviceIds();
+    const assignments = assignCurrentEvents(schedule, now, connectedIds);
 
-  /**
-   * Close the dedicated schedule tab (if one exists).
-   * Called when a schedule is deactivated.
-   */
-  deactivateNow(): void {
-    const { stateRef, socketServer, onLog } = this.options;
-    const tabId = stateRef.current.scheduleTabId;
+    if (connectedIds.length === 0) {
+      onLog("warn", `Schedule "${schedule.name}": activated with no extension connected`);
+    }
 
-    if (tabId !== null) {
-      const command: CloseTabCommand = {
-        type: "close_tab",
-        commandId: randomUUID(),
-        sentAt: new Date().toISOString(),
-        tabId
-      };
-      const sent = socketServer.sendCommand(command);
-      if (sent) {
-        onLog("info", "Schedule deactivated: closed tab");
-      }
+    const assignedIds = new Set(Array.from(assignments.values()).flat());
+    await this.closeScheduleTabs((deviceId) => !assignedIds.has(deviceId));
+
+    for (const [event, deviceIds] of assignments) {
+      await this.fireEvent(schedule, event, deviceIds, bookmarks);
     }
   }
 
-  /** Send an open/update command for one schedule event and update state. Returns whether the command was actually sent. */
+  /** Close the schedule tab on devices that no event of the active schedule reaches. */
+  async closeUntargetedTabs(): Promise<void> {
+    const active = await this.getActiveSchedule();
+    if (!active) return;
+
+    await this.closeScheduleTabs(
+      (deviceId) => !active.events.some((event) => reachesDevice(active, event, deviceId))
+    );
+  }
+
+  /**
+   * Close the dedicated schedule tab on every device that has one.
+   * Called when a schedule is deactivated.
+   */
+  async deactivateNow(): Promise<void> {
+    await this.closeScheduleTabs(() => true);
+  }
+
+  closeTab(deviceId: string, tabId: number): boolean {
+    const command: CloseTabCommand = {
+      type: "close_tab",
+      commandId: randomUUID(),
+      sentAt: new Date().toISOString(),
+      tabId
+    };
+    return this.options.socketServer.sendCommand(command, deviceId);
+  }
+
+  private async getActiveSchedule(): Promise<Schedule | undefined> {
+    const { stateRef, schedulesStore } = this.options;
+    if (!stateRef.current.activeScheduleId) return undefined;
+
+    const schedules = await schedulesStore.list();
+    return schedules.find((s) => s.id === stateRef.current.activeScheduleId);
+  }
+
+  private async closeScheduleTabs(shouldClose: (deviceId: string) => boolean): Promise<void> {
+    const { stateRef, onLog } = this.options;
+    const entries = Object.entries(stateRef.current.scheduleTabIds);
+    const closing = entries.filter(([deviceId]) => shouldClose(deviceId));
+    if (closing.length === 0) return;
+
+    stateRef.current = {
+      ...stateRef.current,
+      scheduleTabIds: Object.fromEntries(entries.filter(([deviceId]) => !shouldClose(deviceId)))
+    };
+
+    for (const [deviceId, tabId] of closing) {
+      if (this.closeTab(deviceId, tabId)) {
+        onLog("info", "Closed schedule tab");
+      }
+    }
+
+    await this.saveAndBroadcastState();
+  }
+
+  private async saveAndBroadcastState(): Promise<void> {
+    const { stateRef, controllerStateStore, browserSocketServer, socketServer } = this.options;
+
+    await controllerStateStore.save(stateRef.current);
+    browserSocketServer.broadcast({
+      type: "state_update",
+      state: stateRef.current,
+      extensionConnections: socketServer.getConnectionCount()
+    });
+  }
+
+  /** Send one schedule event to the given devices and update state. Returns whether it reached at least one. */
   private async fireEvent(
     schedule: Schedule,
     event: ScheduleEvent,
+    deviceIds: string[],
     bookmarks: Bookmark[]
   ): Promise<boolean> {
     const {
       stateRef,
       socketServer,
-      controllerStateStore,
+      openCommands,
       browserSocketServer,
       schedulesStore,
+      devicesStore,
       onLog
     } = this.options;
 
@@ -184,61 +197,88 @@ export class ScheduleRunner {
       return false;
     }
 
-    const existingTabId = stateRef.current.scheduleTabId ?? undefined;
-
-    const command: OpenUrlCommand = {
-      type: "open_url",
-      commandId: randomUUID(),
-      sentAt: new Date().toISOString(),
-      url: bookmark.url,
-      bookmarkId: bookmark.id,
-      source: "schedule",
-      ...(existingTabId !== undefined ? { tabId: existingTabId } : {})
-    };
-
-    const sent = socketServer.sendCommand(command);
-
-    if (!sent) {
-      onLog(
-        "warn",
-        `Schedule "${schedule.name}": ${event.time} — no extension connected, skipped "${bookmark.name}"`
-      );
+    if (deviceIds.length === 0) {
+      // With devices connected, an empty list means other events took every one of them.
+      if (socketServer.getConnectionCount() === 0) {
+        onLog(
+          "warn",
+          `Schedule "${schedule.name}": ${event.time} — no extension connected, skipped "${bookmark.name}"`
+        );
+      }
       return false;
     }
 
-    const action = existingTabId !== undefined ? "updated tab to" : "opened";
-    onLog("info", `Schedule "${schedule.name}": ${action} "${bookmark.name}" at ${event.time}`);
+    const deviceNames = new Map((await devicesStore.list()).map((d) => [d.id, d.name]));
+    const sentAt = new Date().toISOString();
+    let deliveredCount = 0;
 
-    await this.options.schedulesStore.recordFire(schedule.id, bookmark.id, command.sentAt);
-    const schedules = await this.options.schedulesStore.list();
-    browserSocketServer.broadcast({ type: "schedules_updated", schedules });
+    for (const deviceId of deviceIds) {
+      const deviceName = deviceNames.get(deviceId) ?? deviceId;
+      const existingTabId = stateRef.current.scheduleTabIds[deviceId];
 
-    await this.options.bookmarksStore.recordOpen(bookmark.id, command.sentAt);
-    const updatedBookmarks = await this.options.bookmarksStore.list();
-    browserSocketServer.broadcast({ type: "bookmarks_updated", bookmarks: updatedBookmarks });
+      const command: OpenUrlCommand = {
+        type: "open_url",
+        commandId: randomUUID(),
+        sentAt,
+        url: bookmark.url,
+        bookmarkId: bookmark.id,
+        source: "schedule",
+        ...(existingTabId !== undefined ? { tabId: existingTabId } : {})
+      };
 
+      if (!socketServer.sendCommand(command, deviceId)) {
+        onLog(
+          "warn",
+          `Schedule "${schedule.name}": ${event.time} — ${deviceName} not connected, skipped "${bookmark.name}"`
+        );
+        continue;
+      }
+
+      openCommands.add(command.commandId, {
+        deviceId,
+        source: "schedule",
+        scheduleId: schedule.id,
+        bookmarkId: bookmark.id,
+        sentAt
+      });
+
+      deliveredCount += 1;
+      const action = existingTabId !== undefined ? "updated tab to" : "opened";
+      onLog(
+        "info",
+        `Schedule "${schedule.name}": ${action} "${bookmark.name}" at ${event.time} on ${deviceName}`
+      );
+    }
+
+    if (deliveredCount === 0) {
+      return false;
+    }
+
+    // Set before any await, so a device that answers at once isn't overwritten with "pending".
     stateRef.current = {
       ...stateRef.current,
       currentBookmarkId: bookmark.id,
       activeTabAction: {
         bookmarkId: bookmark.id,
         url: bookmark.url,
-        startedAt: command.sentAt,
+        startedAt: sentAt,
         source: "schedule",
         status: "pending"
       }
     };
 
-    await controllerStateStore.save(stateRef.current);
+    await this.options.schedulesStore.recordFire(schedule.id, bookmark.id, sentAt);
+    const schedules = await this.options.schedulesStore.list();
+    browserSocketServer.broadcast({ type: "schedules_updated", schedules });
 
-    browserSocketServer.broadcast({
-      type: "state_update",
-      state: stateRef.current,
-      extensionConnections: socketServer.getConnectionCount()
-    });
+    await this.options.bookmarksStore.recordOpen(bookmark.id, sentAt);
+    const updatedBookmarks = await this.options.bookmarksStore.list();
+    browserSocketServer.broadcast({ type: "bookmarks_updated", bookmarks: updatedBookmarks });
+
+    await this.saveAndBroadcastState();
 
     // Only retire a one-time event once it has actually fired, so a missing
-    // bookmark or a disconnected extension leaves it enabled to try again.
+    // bookmark or no reachable device leaves it enabled to try again.
     if (event.recurrence?.type === "once") {
       await schedulesStore.updateEvent(schedule.id, event.id, { enabled: false });
       browserSocketServer.broadcast({

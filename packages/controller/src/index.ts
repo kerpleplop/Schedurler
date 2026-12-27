@@ -229,7 +229,7 @@ async function handleExtensionMessage(
   switch (message.type) {
     case "hello": {
       // Set before any await, so an event that fires now reuses the device's schedule tab.
-      const { scheduleTabId } = message;
+      const { scheduleTabId, scheduleTabUrl } = message;
       const isScheduleActive = stateRef.current.activeScheduleId !== null;
       const otherTabs = withoutScheduleTab(stateRef.current.scheduleTabIds, deviceId);
 
@@ -259,6 +259,11 @@ async function handleExtensionMessage(
         extensionConnections: socketServer.getConnectionCount()
       });
       await broadcastDevices({ devicesStore, socketServer, tabRegistry, browserSocketServer });
+
+      // Older extensions don't report the URL, so their open schedule tab is left alone.
+      if (scheduleTabId === undefined || scheduleTabUrl !== undefined) {
+        await scheduleRunnerRef.current?.catchUpDevice(deviceId, scheduleTabUrl);
+      }
       return;
     }
 

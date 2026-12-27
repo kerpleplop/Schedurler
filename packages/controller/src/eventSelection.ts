@@ -122,3 +122,20 @@ export function assignCurrentEvents(
       latestForDevice(schedule, startedToday, id) ?? latestForDevice(schedule, startedYesterday, id)
   );
 }
+
+/** The event a connecting device needs to start, or undefined if it has none or is already playing it. */
+export function eventToCatchUp(
+  schedule: Schedule,
+  now: Date,
+  deviceId: string,
+  isPlaying: (event: ScheduleEvent) => boolean
+): ScheduleEvent | undefined {
+  // One-time events are disabled when they fire, so one that is playing counts as enabled.
+  const events = schedule.events.map((e) =>
+    e.recurrence?.type === "once" && isPlaying(e) ? { ...e, enabled: true } : e
+  );
+  const assignments = assignCurrentEvents({ ...schedule, events }, now, [deviceId]);
+  const [event] = Array.from(assignments).find(([, ids]) => ids.includes(deviceId)) ?? [];
+
+  return event && !isPlaying(event) ? event : undefined;
+}

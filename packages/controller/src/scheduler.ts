@@ -11,6 +11,7 @@ import type {
 import {
   assignCurrentEvents,
   assignStartingEvents,
+  eventToCatchUp,
   eventsStartingAt,
   formatClockTime,
   reachesDevice
@@ -40,16 +41,25 @@ export type ScheduleRunnerOptions = {
 
 export class ScheduleRunner {
   private readonly options: ScheduleRunnerOptions;
-  private lastFiredMinute: string | null = null;
+  // The minute of startup counts as fired, because devices catch up when they connect.
+  private lastFiredMinute = formatClockTime(new Date());
   private readonly timer: ReturnType<typeof setInterval>;
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(options: ScheduleRunnerOptions) {
     this.options = options;
     this.timer = setInterval(() => {
-      this.tick().catch((error) => {
+      this.enqueue(() => this.tick()).catch((error) => {
         console.error("[schedurler] schedule runner error", error);
       });
     }, TICK_INTERVAL_MS);
+  }
+
+  /** Run jobs that send events one at a time, so they can't send a device the same event twice. */
+  private enqueue(job: () => Promise<void>): Promise<void> {
+    const result = this.queue.then(job);
+    this.queue = result.catch(() => {});
+    return result;
   }
 
   /** Check the current minute and fire any matching schedule events. */
@@ -81,7 +91,11 @@ export class ScheduleRunner {
    * Start what each device should be playing now, and close the schedule tab on devices with nothing due.
    * Called when a schedule is activated.
    */
-  async activateNow(schedule: Schedule): Promise<void> {
+  activateNow(schedule: Schedule): Promise<void> {
+    return this.enqueue(() => this.startCurrentEvents(schedule));
+  }
+
+  private async startCurrentEvents(schedule: Schedule): Promise<void> {
     const { bookmarksStore, socketServer, onLog } = this.options;
 
     const now = new Date();
@@ -101,6 +115,40 @@ export class ScheduleRunner {
     for (const [event, deviceIds] of assignments) {
       await this.fireEvent(schedule, event, deviceIds, bookmarks);
     }
+  }
+
+  /**
+   * Start what a device should be playing now, unless its schedule tab already has it.
+   * Called when a device connects.
+   */
+  catchUpDevice(deviceId: string, scheduleTabUrl: string | undefined): Promise<void> {
+    return this.enqueue(() => this.startMissedEvent(deviceId, scheduleTabUrl));
+  }
+
+  private async startMissedEvent(
+    deviceId: string,
+    scheduleTabUrl: string | undefined
+  ): Promise<void> {
+    const { stateRef, bookmarksStore, openCommands } = this.options;
+    if (!stateRef.current.scheduleEnabled || openCommands.hasSentScheduleEvent(deviceId)) return;
+
+    const active = await this.getActiveSchedule();
+    if (!active) return;
+
+    const bookmarks = await bookmarksStore.list();
+    const urls = new Map(bookmarks.map((b) => [b.id, b.url]));
+    const isPlaying = (event: ScheduleEvent): boolean =>
+      scheduleTabUrl !== undefined && urls.get(event.bookmarkId) === scheduleTabUrl;
+
+    const now = new Date();
+    const event = eventToCatchUp(active, now, deviceId, isPlaying);
+    if (!event) return;
+
+    // The next tick starts events due this minute.
+    const isTickPending = this.lastFiredMinute !== formatClockTime(now);
+    if (isTickPending && eventsStartingAt(active, now).includes(event)) return;
+
+    await this.fireEvent(active, event, [deviceId], bookmarks);
   }
 
   /** Close the schedule tab on devices that no event of the active schedule reaches. */

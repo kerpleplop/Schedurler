@@ -4,6 +4,7 @@ import type { Schedule, ScheduleEvent } from "@schedurler/shared";
 import {
   assignCurrentEvents,
   assignStartingEvents,
+  eventToCatchUp,
   eventsStartingAt,
   type EventAssignments
 } from "../src/eventSelection";
@@ -89,4 +90,39 @@ test("a one-time event later today does not start early", () => {
 
 test("disabled events are ignored", () => {
   assert.deepEqual(current(schedule([event("rain", "08:00", { enabled: false })]), ["a"]), {});
+});
+
+/** The id of the event a connecting device "a" starts, given the events its tab matches. */
+function catchUp(s: Schedule, playingIds: string[] = []): string | undefined {
+  return eventToCatchUp(s, WEDNESDAY_10AM, "a", (e) => playingIds.includes(e.id))?.id;
+}
+
+test("a connecting device starts its own current event", () => {
+  const s = schedule([
+    event("rain", "08:00", { targetDeviceIds: ["a"] }),
+    event("waves", "09:00", { targetDeviceIds: ["b"] })
+  ]);
+  assert.equal(catchUp(s), "rain");
+});
+
+test("a connecting device that missed an event switches to it", () => {
+  assert.equal(catchUp(schedule([event("rain", "08:00"), event("waves", "09:00")]), ["rain"]), "waves");
+});
+
+test("a connecting device already playing its event is left alone", () => {
+  assert.equal(catchUp(schedule([event("rain", "08:00"), event("waves", "09:00")]), ["waves"]), undefined);
+});
+
+test("a connecting device that no event reaches starts nothing", () => {
+  assert.equal(catchUp(schedule([event("waves", "09:00", { targetDeviceIds: ["b"] })])), undefined);
+});
+
+test("a one-time event that is still playing isn't replaced by an earlier one", () => {
+  const once = event("once", "09:00", { enabled: false, recurrence: { type: "once", date: "2026-01-07" } });
+  assert.equal(catchUp(schedule([event("rain", "08:00"), once]), ["once"]), undefined);
+});
+
+test("a one-time event gives way to a later event", () => {
+  const once = event("once", "08:00", { enabled: false, recurrence: { type: "once", date: "2026-01-07" } });
+  assert.equal(catchUp(schedule([once, event("waves", "09:00")]), ["once"]), "waves");
 });

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 // Reads and writes of the same file are serialized in-process, so a read never sees a
@@ -55,7 +55,17 @@ export async function writeJsonFile<T>(
 ): Promise<void> {
   await serialized(filePath, async () => {
     await ensureParentDirectory(filePath);
-    await writeFile(filePath, JSON.stringify(value, null, 2) + "\n", "utf8");
+
+    // Swapping in a finished file means a crash or power cut can't leave a half-written one.
+    const tempPath = `${filePath}.tmp`;
+    const file = await open(tempPath, "w");
+    try {
+      await file.writeFile(JSON.stringify(value, null, 2) + "\n", "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(tempPath, filePath);
   });
 }
 

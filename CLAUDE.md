@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Run the unit tests (event selection)
+# Run the tests
 npm test
 
 # Install dependencies
@@ -29,6 +29,8 @@ npm run start:pi
 ```
 
 Type-check is implicit in all `tsc -b` builds — strict mode is enabled. There is no separate lint command.
+
+Tests are in `packages/controller/test/`; add new files to the `test` script in `package.json`. `controller.test.ts` runs a real controller with fake devices. Move its clock with `setClock()` instead of waiting for real minutes, and use `scheduler.test.ts` when exact timing matters.
 
 The `build` and `build:controller` scripts also copy `packages/controller/src/ui/` verbatim into `packages/controller/dist/ui/` — the web UI is plain HTML/CSS/JS and is not transpiled or bundled.
 

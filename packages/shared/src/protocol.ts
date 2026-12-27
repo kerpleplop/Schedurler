@@ -61,6 +61,8 @@ export type ExtensionHello = {
   deviceName?: string;
   /** The tab last opened for a schedule, if it is still open, so a reconnect can keep using it. */
   scheduleTabId?: number;
+  /** The URL that tab was last sent to. */
+  scheduleTabUrl?: string;
   browser: "firefox";
   connectedAt: string;
   version?: string;

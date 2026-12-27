@@ -285,6 +285,7 @@ export function isExtensionToControllerMessage(
         value.deviceId !== "" &&
         (value.deviceName === undefined || typeof value.deviceName === "string") &&
         (value.scheduleTabId === undefined || Number.isInteger(value.scheduleTabId)) &&
+        (value.scheduleTabUrl === undefined || typeof value.scheduleTabUrl === "string") &&
         value.browser === "firefox" &&
         typeof value.connectedAt === "string" &&
         (value.version === undefined || typeof value.version === "string")

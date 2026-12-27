@@ -41,7 +41,8 @@ export type ScheduleRunnerOptions = {
 
 export class ScheduleRunner {
   private readonly options: ScheduleRunnerOptions;
-  private lastFiredMinute: string | null = null;
+  // The minute of startup counts as fired, because devices catch up when they connect.
+  private lastFiredMinute = formatClockTime(new Date());
   private readonly timer: ReturnType<typeof setInterval>;
   private queue: Promise<void> = Promise.resolve();
 

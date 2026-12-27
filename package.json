@@ -13,7 +13,7 @@
     "start:controller": "npm run build && node packages/controller/dist/index.js",
     "start:pi": "HOST=0.0.0.0 npm run start:controller",
     "start:firefox": "node scripts/start-firefox.mjs",
-    "test": "node --import tsx --test packages/controller/test/eventSelection.test.ts"
+    "test": "npm run build:shared && node --import tsx --test packages/controller/test/eventSelection.test.ts packages/controller/test/jsonFile.test.ts packages/controller/test/scheduler.test.ts packages/controller/test/controller.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

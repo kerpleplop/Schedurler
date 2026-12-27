@@ -29,6 +29,7 @@ describe("controller with connected devices", { concurrency: 4 }, () => {
     );
     await untilPlaying(a, "wind");
     await untilPlaying(b, "wind");
+    const tabs = [a.scheduleTabId, b.scheduleTabId];
 
     await c.setClock(at(10, 0));
 
@@ -37,6 +38,7 @@ describe("controller with connected devices", { concurrency: 4 }, () => {
     await settle();
     assert.deepEqual(a.opened, ["wind", "rain"]);
     assert.deepEqual(b.opened, ["wind", "waves"]);
+    assert.deepEqual([a.scheduleTabId, b.scheduleTabId], tabs);
   });
 
   test("deactivating closes the schedule's tab but not one opened by hand", async (t) => {
@@ -147,12 +149,14 @@ describe("devices that connect during a schedule", { concurrency: 4 }, () => {
     const a = await c.connect("a");
     await c.activate(await c.createSchedule([["08:00", "rain"], ["10:00", "waves"]]));
     await untilPlaying(a, "rain");
+    const tab = a.scheduleTabId;
 
     await c.disconnect(a);
     await c.setClock(at(10, 5));
     await c.reconnect(a);
 
     await untilPlaying(a, "waves");
+    assert.equal(a.scheduleTabId, tab);
   });
 
   test("a one-time sound that is playing survives a reconnect", async (t) => {
@@ -170,7 +174,20 @@ describe("devices that connect during a schedule", { concurrency: 4 }, () => {
     assert.deepEqual(a.opened, ["bells"]);
   });
 
-  test("nothing starts while the schedule is paused", async (t) => {
+  test("an event is skipped while the schedule is paused", async (t) => {
+    const c = await TestController.start(t, at(9, 58));
+    const a = await c.connect("a");
+    await c.activate(await c.createSchedule([["08:00", "wind"], ["10:00", "rain"]]));
+    await untilPlaying(a, "wind");
+    await c.api("POST", "/api/state/schedule-enabled", { enabled: false });
+
+    await c.setClock(at(10, 0));
+
+    await settle();
+    assert.deepEqual(a.opened, ["wind"]);
+  });
+
+  test("a device that connects while the schedule is paused starts nothing", async (t) => {
     const c = await TestController.start(t, at(10, 0));
     const a = await c.connect("a");
     await c.disconnect(a);

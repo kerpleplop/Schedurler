@@ -13,6 +13,9 @@ globalThis.Date = class extends RealDate {
   }
 };
 
+// Stops the controller if the test process dies.
+process.on("disconnect", () => process.exit());
+
 process.on("message", (now) => {
   offset = now - RealDate.now();
   process.send("clock set");
